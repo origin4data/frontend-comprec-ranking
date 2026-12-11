@@ -1,0 +1,60 @@
+version: "3.8"
+
+# Stack comprec_ranking, no Portainer da VPS da Comprec (a mesma do backend, da plataforma e do site).
+# Criada e atualizada pelo docker/painel.sh; o deploy de cada push na main vem do webhook de serviço (README,
+# seção Deploy). Substitui o docker-compose.yml da infra antiga da origindata.
+#
+# As variáveis vêm do painel.sh, nunca do Git: a chave da API sai da própria stack do backend (RANKING_PUBLIC_KEY),
+# e o basic auth da TV de /opt/comprec/secrets/ranking.env, na VPS.
+services:
+  painel:
+    image: "origin4data/ranking-comprec:latest"
+    environment:
+      RANKING_API_URL: "${RANKING_API_URL:-https://api.comprec.com.br/api/public/ranking}"
+      RANKING_API_KEY: "${RANKING_API_KEY:-}"
+      BASIC_AUTH_USER: "${BASIC_AUTH_USER:-}"
+      BASIC_AUTH_PASSWORD: "${BASIC_AUTH_PASSWORD:-}"
+    networks:
+      - traefik_net
+    # O Swarm só considera a tarefa no ar quando ela fica saudável: com start-first, a antiga continua atendendo até
+    # lá. /images/ fica fora do basic auth (middleware.ts) e não toca na API.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/images/logo.png"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    stop_grace_period: 15s
+    deploy:
+      mode: replicated
+      replicas: 1
+      placement:
+        constraints:
+          - node.role == manager
+      restart_policy:
+        condition: on-failure
+      # Sobe o container novo e espera ele ficar saudável antes de derrubar o antigo; se ele não ficar saudável ou
+      # cair no primeiro minuto, volta ao anterior. A TV não vê a troca.
+      update_config:
+        order: start-first
+        failure_action: rollback
+        monitor: 60s
+      rollback_config:
+        order: start-first
+      resources:
+        limits:
+          memory: 384M
+      labels:
+        - "traefik.enable=true"
+        - "traefik.swarm.network=${TRAEFIK_NETWORK:-network_swarm_public}"
+        - "traefik.swarm.lbswarm=true"
+        - "traefik.http.routers.ranking-comprec.rule=Host(`ranking.comprec.com.br`)"
+        - "traefik.http.routers.ranking-comprec.entrypoints=websecure"
+        - "traefik.http.routers.ranking-comprec.tls=true"
+        - "traefik.http.routers.ranking-comprec.tls.certresolver=${CERT_RESOLVER:-letsencryptresolver}"
+        - "traefik.http.services.ranking-comprec.loadbalancer.server.port=3000"
+
+networks:
+  traefik_net:
+    external: true
+    name: "${TRAEFIK_NETWORK:-network_swarm_public}"

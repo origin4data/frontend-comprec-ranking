@@ -4,7 +4,7 @@
 // RANKING_API_URL mudar de host sem rebuild, a foto continua aparecendo, porque o avatar cai para a
 // URL original quando o otimizador recusa. O default repete o de lib/config.ts.
 const origemDasFotos = new URL(
-  process.env.RANKING_API_URL?.trim() || "https://api.comprec.origindata.com.br/api/public/ranking",
+  process.env.RANKING_API_URL?.trim() || "https://api.comprec.com.br/api/public/ranking",
 );
 
 /** @type {import('next').NextConfig} */

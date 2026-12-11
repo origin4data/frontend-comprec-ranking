@@ -11,7 +11,7 @@ Comprec.
 ## Fonte de dados
 
 `RANKING_API_URL` — lida **no servidor, em runtime**. Sem ela, vale o default de `lib/config.ts`,
-que aponta para `https://api.comprec.origindata.com.br/api/public/ranking`.
+que aponta para `https://api.comprec.com.br/api/public/ranking`.
 
 > Não renomeie para `NEXT_PUBLIC_*`. O Next inlina no bundle qualquer `NEXT_PUBLIC_*` presente no
 > ambiente durante o build, e a partir daí a variável da stack passa a ser ignorada em silêncio.
@@ -77,13 +77,13 @@ vão ao bundle (não são `NEXT_PUBLIC_*`): trocar a senha é trocar a env e red
 
 Para ligar:
 
-1. Portainer → *Stacks → ranking-comprec → Environment variables*: adicione `BASIC_AUTH_USER` e
-   `BASIC_AUTH_PASSWORD` (o `docker-compose.yml` já as repassa ao contêiner).
-2. *Update the stack* (redeploy). A imagem já contém o `middleware.ts`; só a env muda.
+1. Na VPS, grave `BASIC_AUTH_USER` e `BASIC_AUTH_PASSWORD` em `/opt/comprec/secrets/ranking.env`
+   (seção Deploy, passo 2), sem passar os valores por chat nem por log.
+2. Reaplique a stack com o `painel.sh implantar`. A imagem já contém o `middleware.ts`; só a env muda.
 3. No quiosque, ponha as credenciais na URL para o Chrome não parar no prompt:
 
    ```bash
-   chrome.exe --kiosk --noerrdialogs --disable-infobars "https://usuario:senha@ranking-comprec.origindata.com.br/"
+   chrome.exe --kiosk --noerrdialogs --disable-infobars "https://usuario:senha@ranking.comprec.com.br/"
    ```
 
    Se o navegador da TV ignorar credenciais na URL, digite-as uma vez no prompt; ele as reaproveita
@@ -112,9 +112,36 @@ curl -s localhost:3000/api/debug-csv | jq '{origem, mensal: .mensal.total, anual
 
 ## Deploy
 
-Push em `main` → o workflow constrói e publica `origin4data/ranking-comprec:latest` e
-`:sha-<commit>` no Docker Hub. **Ele não atualiza a stack**: o redeploy no Swarm é manual, pelo
-Portainer ou por `docker service update --force`.
+O painel roda na VPS da Comprec (a mesma do backend `api.comprec.com.br`), como a stack
+`comprec_ranking` do Portainer, atrás do Traefik. Antes rodava na Vercel.
+
+Push em `main` → o workflow publica `origin4data/ranking-comprec:latest` e `:sha-<commit>` no
+Docker Hub, chama o webhook de serviço do Portainer (secret `PORTAINER_WEBHOOK_RANKING`) e só fica
+verde quando `/api/versao` devolve o commit do push. Em PR, ele só compila a imagem.
+
+Instalação na VPS, como o usuário `wallacy` (`ssh comprec-vps`):
+
+1. Script: `ssh comprec-vps 'cat > /opt/comprec/bin/painel.sh && chmod 700 /opt/comprec/bin/painel.sh' < docker/painel.sh`.
+2. Basic auth da TV, os mesmos usuário e senha que a TV já guardou:
+
+   ```bash
+   ssh -t comprec-vps 'umask 077; read -rp "usuario: " u; read -rsp "senha: " s; echo;
+     printf "BASIC_AUTH_USER=%s\nBASIC_AUTH_PASSWORD=%s\n" "$u" "$s" > /opt/comprec/secrets/ranking.env'
+   ```
+
+   A chave da API (`RANKING_API_KEY`) não precisa ser gravada: o `painel.sh` a copia da
+   `RANKING_PUBLIC_KEY` da stack do backend.
+3. Stack e webhook: `ssh comprec-vps 'bash /opt/comprec/bin/painel.sh implantar' < docker/stack.yml`.
+4. Secret do webhook, depois que o DNS de `ranking.comprec.com.br` apontar para a VPS (antes disso, a
+   conferência do commit bate na Vercel):
+
+   ```bash
+   url=$(ssh comprec-vps 'bash /opt/comprec/bin/painel.sh webhook') && [ -n "$url" ] \
+     && printf '%s' "$url" | gh secret set PORTAINER_WEBHOOK_RANKING -R origin4data/frontend-comprec-ranking; unset url
+   ```
+
+`painel.sh estado` mostra a stack, a imagem, as tarefas, se o webhook, o basic auth e a chave estão
+presentes (sem os valores) e o commit que a VPS serve.
 
 Se a origem falhar, `/api/rankings` serve o **último payload bom** desta instância com `stale: true`
 no corpo, em vez de trocar o ranking por uma mensagem de erro na parede do escritório. O último bom
