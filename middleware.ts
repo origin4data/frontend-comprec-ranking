@@ -11,7 +11,10 @@ export const config = {
   // Os logos precisam ficar de fora por outro motivo: na Vercel, o otimizador busca o arquivo local
   // num pedido próprio, que passa por este middleware. Com /images protegido, o
   // /_next/image?url=/images/... voltava o 401 daqui (conferido em 06/10/2026).
-  matcher: ["/((?!_next/static|_next/image|images/|favicon.ico).*)"],
+  //
+  // /api/versao também fica de fora: devolve só o hash do commit, e é o que o workflow de deploy
+  // consulta para confirmar que o container trocou.
+  matcher: ["/((?!_next/static|_next/image|images/|favicon.ico|api/versao).*)"],
 };
 
 /**

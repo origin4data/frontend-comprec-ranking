@@ -1,34 +1,108 @@
 name: Deploy Ranking Comprec
 
+# PR para a main: só compila a imagem (o npm run build roda dentro dela), sem publicar.
+# Push na main: publica no Docker Hub, chama o webhook de serviço do Portainer da VPS e confere o commit no ar.
 on:
+  pull_request:
+    branches: ["main"]
   push:
-    branches: [ "main" ]
+    branches: ["main"]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PAINEL_URL: https://ranking.comprec.com.br
 
 jobs:
   build-and-push:
-    runs-on: ubuntu-latest 
-    
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout do código
-        uses: actions/checkout@v4 
+        uses: actions/checkout@v4
+
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v2 
+        uses: docker/setup-buildx-action@v3
 
       - name: Login no Docker Hub
-        uses: docker/login-action@v2
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKER_USER }}
           password: ${{ secrets.DOCKER_TOKEN }}
 
-      - name: Build e Push
-        uses: docker/build-push-action@v4
+      - name: Build (e push, fora de PR)
+        uses: docker/build-push-action@v6
         with:
           context: .
-          push: true
+          push: ${{ github.event_name != 'pull_request' }}
+          build-args: |
+            GIT_SHA=${{ github.sha }}
           # A tag imutavel e o que torna o rollback de imagem possivel: :latest e mutavel e o Swarm
           # pode te-la fixada num digest antigo.
           tags: |
             origin4data/ranking-comprec:latest
             origin4data/ranking-comprec:sha-${{ github.sha }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max 
+          cache-to: type=gha,mode=max
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    steps:
+      - name: Redeploy do serviço no Portainer
+        id: redeploy
+        env:
+          WEBHOOK: ${{ secrets.PORTAINER_WEBHOOK_RANKING }}
+        run: |
+          if [ -z "$WEBHOOK" ]; then
+            echo "::warning::PORTAINER_WEBHOOK_RANKING não configurado: pulei o redeploy. Atualize pelo painel.sh na VPS (README, seção Deploy)."
+            exit 0
+          fi
+          # Um 2xx só diz que o Portainer ACEITOU o pedido; quem prova que o container trocou é o passo seguinte.
+          rc=0
+          codigo=$(curl -sS -o resposta.txt -w "%{http_code}" -m 300 -X POST "$WEBHOOK") || rc=$?
+          if [ "$rc" != "0" ]; then
+            echo "::error::curl falhou com código $rc ao chamar o webhook (28 é timeout)."
+            exit "$rc"
+          fi
+          if [ "$codigo" -lt 200 ] || [ "$codigo" -ge 300 ]; then
+            echo "::error::Portainer respondeu HTTP $codigo ao webhook."
+            cat resposta.txt 2>/dev/null || true
+            exit 1
+          fi
+          echo "Webhook aceito: HTTP $codigo."
+          echo "chamado=true" >> "$GITHUB_OUTPUT"
+
+      - name: Confere o commit no ar
+        if: steps.redeploy.outputs.chamado == 'true'
+        timeout-minutes: 7
+        env:
+          ESPERADO: ${{ github.sha }}
+        run: |
+          # /api/versao fica fora do basic auth da TV (middleware.ts).
+          url="${PAINEL_URL%/}/api/versao"
+          prazo=$((SECONDS + 300))
+          no_ar=""
+          rc=0
+          erro=""
+          while [ "$SECONDS" -lt "$prazo" ]; do
+            rc=0
+            corpo=$(curl -sS -m 10 -H "Cache-Control: no-cache" "$url?run=$GITHUB_RUN_ID-$SECONDS" 2>erro.txt) || rc=$?
+            erro=$(head -c 300 erro.txt)
+            no_ar=$(printf '%s' "$corpo" | jq -r '.commit // empty' 2>/dev/null || true)
+            if [ "$no_ar" = "$ESPERADO" ]; then
+              echo "No ar: $no_ar."
+              exit 0
+            fi
+            sleep 10
+          done
+          if [ "$rc" != "0" ]; then
+            echo "::error::Depois de 300s, $url não respondeu: curl saiu com código $rc ($erro). É o domínio ou o certificado, e não o container."
+          else
+            echo "::error::Depois de 300s, $url ainda responde '${no_ar:-sem commit}' em vez de $ESPERADO. A imagem está no Docker Hub, mas o painel não serve o commit."
+          fi
+          exit 1

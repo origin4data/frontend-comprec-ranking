@@ -49,6 +49,11 @@ COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 # Instala o sharp (obrigatório pra otimização de imagens em standalone)
 RUN npm install --omit=dev sharp
 
+# Commit da imagem, lido em runtime por /api/versao: o workflow confere essa rota depois do webhook
+# do Portainer. Fica no fim porque muda a cada push e invalidaria o cache das camadas de cima.
+ARG GIT_SHA
+ENV APP_COMMIT=$GIT_SHA
+
 # Muda para o utilizador seguro
 USER nextjs
 
